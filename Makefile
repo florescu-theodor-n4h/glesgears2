@@ -5,10 +5,15 @@ CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
 LDFLAGS =
 LDLIBS = -ldl
 
-gears: main.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ main.c $(LDLIBS)
+OBJECTS = main.o loader.o resource.o wayland.o egl.o
+HEADERS = loader.h resource.h wayland.h egl.h
+
+gears: $(OBJECTS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJECTS) $(LDLIBS)
+
+$(OBJECTS): $(HEADERS)
 
 clean:
-	rm -f gears
+	rm -f gears $(OBJECTS)
 
 .PHONY: clean
