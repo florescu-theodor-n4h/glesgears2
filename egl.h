@@ -7,6 +7,9 @@
  */
 int egl_open(int gles);
 
+/* Makes the next frame's buffer width x height. */
+void egl_resize(int width, int height);
+
 /* Presents the frame; also attaches, damages and commits the wl_surface. */
 int egl_swap(void);
 

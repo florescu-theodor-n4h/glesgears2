@@ -94,6 +94,7 @@ static int draw(void)
 
 	if (!window_request_frame(frame_done))
 		return 0;
+	egl_resize(window.width, window.height);
 	if (gles == 1)
 		gles1_draw(window.width, window.height, angle);
 	else

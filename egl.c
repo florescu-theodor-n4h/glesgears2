@@ -20,6 +20,8 @@ struct wl_egl_window;
 static struct wl_egl_window *(*wl_egl_window_create)(struct wl_proxy *surface,
 	int width, int height);
 static void (*wl_egl_window_destroy)(struct wl_egl_window *window);
+static void (*wl_egl_window_resize)(struct wl_egl_window *window,
+	int width, int height, int dx, int dy);
 
 /*
  * EGL 1.5 ABI (egl.h, eglplatform.h, khrplatform.h).  EGLDisplay, EGLConfig,
@@ -65,6 +67,7 @@ static int32_t (*eglGetError)(void);
 static void *window_library;
 static void *egl_library;
 static struct wl_egl_window *native_window;
+static int native_width, native_height;
 static void *display;
 static void *context;
 static void *surface;
@@ -74,6 +77,7 @@ static int load_egl(void)
 	const struct symbol window_symbols[] = {
 		{ "wl_egl_window_create", &wl_egl_window_create },
 		{ "wl_egl_window_destroy", &wl_egl_window_destroy },
+		{ "wl_egl_window_resize", &wl_egl_window_resize },
 		{ NULL, NULL }
 	};
 	const struct symbol egl_symbols[] = {
@@ -150,7 +154,9 @@ int egl_open(int gles)
 		return egl_failed("eglCreateContext");
 	}
 
-	native_window = wl_egl_window_create(window.surface, window.width, window.height);
+	native_width = window.width;
+	native_height = window.height;
+	native_window = wl_egl_window_create(window.surface, native_width, native_height);
 	if (!native_window) {
 		fprintf(stderr, "gears: cannot create the Wayland EGL window\n");
 		return 0;
@@ -161,6 +167,16 @@ int egl_open(int gles)
 	if (!eglMakeCurrent(display, surface, surface, context))
 		return egl_failed("eglMakeCurrent");
 	return 1;
+}
+
+/* The new size applies to the next buffer, i.e. after the next swap. */
+void egl_resize(int width, int height)
+{
+	if (width == native_width && height == native_height)
+		return;
+	wl_egl_window_resize(native_window, width, height, 0, 0);
+	native_width = width;
+	native_height = height;
 }
 
 int egl_swap(void)
