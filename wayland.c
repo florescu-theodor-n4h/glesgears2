@@ -69,7 +69,11 @@ enum {
 	XDG_SURFACE_GET_TOPLEVEL = 1,
 	XDG_SURFACE_ACK_CONFIGURE = 4,
 	XDG_TOPLEVEL_DESTROY = 0,
-	XDG_TOPLEVEL_SET_TITLE = 2
+	XDG_TOPLEVEL_SET_TITLE = 2,
+	DECORATION_MANAGER_DESTROY = 0,
+	DECORATION_MANAGER_GET_TOPLEVEL_DECORATION = 1,
+	TOPLEVEL_DECORATION_DESTROY = 0,
+	TOPLEVEL_DECORATION_SET_MODE = 1
 };
 
 /* wl_proxy_marshal_flags() flag: destroy the proxy after sending. */
@@ -131,6 +135,41 @@ static const struct wl_interface xdg_toplevel_interface = {
 };
 
 /*
+ * xdg-decoration-unstable-v1, version 1, optional: asks the compositor to
+ * draw the title bar and borders, without which some compositors give the
+ * window no way to be moved or resized.  The configure event that reports
+ * the chosen mode has no listener; libwayland drops it, as the window looks
+ * the same in either mode.
+ */
+enum { TOPLEVEL_DECORATION_MODE_SERVER_SIDE = 2 };
+
+static const struct wl_interface toplevel_decoration_interface;
+
+static const struct wl_interface *get_toplevel_decoration_types[2] = {
+	&toplevel_decoration_interface, &xdg_toplevel_interface
+};
+
+static const struct wl_message decoration_manager_requests[] = {
+	{ "destroy", "", untyped },
+	{ "get_toplevel_decoration", "no", get_toplevel_decoration_types }
+};
+static const struct wl_message toplevel_decoration_requests[] = {
+	{ "destroy", "", untyped },
+	{ "set_mode", "u", untyped }
+};
+static const struct wl_message toplevel_decoration_events[] = {
+	{ "configure", "u", untyped }
+};
+
+static const struct wl_interface decoration_manager_interface = {
+	"zxdg_decoration_manager_v1", 1, 2, decoration_manager_requests, 0, NULL
+};
+static const struct wl_interface toplevel_decoration_interface = {
+	"zxdg_toplevel_decoration_v1", 1, 2, toplevel_decoration_requests,
+	1, toplevel_decoration_events
+};
+
+/*
  * Sends a request; the first variadic argument is the marshal flags.  A new
  * object created by the request inherits the version of proxy.
  */
@@ -146,6 +185,8 @@ static struct wl_proxy *compositor;
 static struct wl_proxy *wm_base;
 static struct wl_proxy *xdg_surface;
 static struct wl_proxy *toplevel;
+static struct wl_proxy *decoration_manager;
+static struct wl_proxy *decoration;
 static struct wl_proxy *frame;  /* pending wl_surface.frame callback */
 static void (*frame_done)(void);
 static int configured;          /* first xdg_surface.configure acknowledged */
@@ -177,6 +218,10 @@ static void handle_global(void *data, struct wl_proxy *proxy, uint32_t name,
 			name, xdg_wm_base_interface.name, 1, NULL);
 		if (wm_base)
 			wl_proxy_add_listener(wm_base, (void (**)(void))&wm_base_listener, NULL);
+	} else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0 && !decoration_manager) {
+		decoration_manager = wl_proxy_marshal_flags(proxy, WL_REGISTRY_BIND,
+			&decoration_manager_interface, 1, 0,
+			name, decoration_manager_interface.name, 1, NULL);
 	}
 }
 
@@ -297,6 +342,15 @@ static int create_toplevel(const char *title)
 	}
 	wl_proxy_add_listener(toplevel, (void (**)(void))&toplevel_listener, NULL);
 	REQUEST(toplevel, XDG_TOPLEVEL_SET_TITLE, NULL, 0, title);
+	/* Must precede the initial commit, so the first configure honors it. */
+	if (decoration_manager) {
+		decoration = REQUEST(decoration_manager,
+			DECORATION_MANAGER_GET_TOPLEVEL_DECORATION,
+			&toplevel_decoration_interface, 0, NULL, toplevel);
+		if (decoration)
+			REQUEST(decoration, TOPLEVEL_DECORATION_SET_MODE, NULL, 0,
+				TOPLEVEL_DECORATION_MODE_SERVER_SIDE);
+	}
 	REQUEST(window.surface, WL_SURFACE_COMMIT, NULL, 0);
 
 	window.width = 300;
@@ -362,12 +416,16 @@ void window_close(void)
 {
 	if (frame)
 		wl_proxy_destroy(frame);
+	if (decoration)         /* before its toplevel, or it is orphaned */
+		REQUEST(decoration, TOPLEVEL_DECORATION_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (toplevel)
 		REQUEST(toplevel, XDG_TOPLEVEL_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (xdg_surface)
 		REQUEST(xdg_surface, XDG_SURFACE_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (window.surface)
 		REQUEST(window.surface, WL_SURFACE_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
+	if (decoration_manager)
+		REQUEST(decoration_manager, DECORATION_MANAGER_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (wm_base)
 		REQUEST(wm_base, XDG_WM_BASE_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (compositor)
