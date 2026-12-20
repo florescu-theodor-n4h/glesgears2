@@ -5,7 +5,7 @@ CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
 LDFLAGS =
 LDLIBS = -ldl
 
-OBJECTS = main.o loader.o resource.o wayland.o egl.o gear.o gles1.o
+OBJECTS = main.o loader.o resource.o wayland.o egl.o gear.o gles1.o gles2.o
 HEADERS = loader.h resource.h wayland.h egl.h gear.h render.h
 
 gears: $(OBJECTS)

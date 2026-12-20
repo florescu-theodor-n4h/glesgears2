@@ -69,6 +69,8 @@ static int draw(void)
 {
 	if (gles == 1)
 		gles1_draw(window.width, window.height, 0.0);
+	else
+		gles2_draw(window.width, window.height, 0.0);
 	return egl_swap();
 }
 
@@ -80,10 +82,11 @@ int main(int argc, char **argv)
 	if (gles <= 0)
 		return gles < 0;
 	ok = resource_init(argv[0]) && geometry_load() && window_open("gears")
-		&& egl_open(gles) && (gles != 1 || gles1_init()) && draw();
+		&& egl_open(gles) && (gles == 1 ? gles1_init() : gles2_init()) && draw();
 	while (ok && window.running)
 		ok = window_dispatch();
 	gles1_fini();
+	gles2_fini();
 	egl_close();
 	window_close();
 	geometry_free();

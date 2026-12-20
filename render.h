@@ -10,4 +10,8 @@ int gles1_init(void);
 void gles1_draw(int width, int height, double angle);
 void gles1_fini(void);
 
+int gles2_init(void);
+void gles2_draw(int width, int height, double angle);
+void gles2_fini(void);
+
 #endif
