@@ -9,8 +9,11 @@
  *
  * Target: ISO C99 plus POSIX.1-2008 (dlopen, readlink, clock_gettime).
  */
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "egl.h"
 #include "gear.h"
@@ -64,14 +67,46 @@ static int parse_arguments(int argc, char **argv)
 }
 
 static int gles;
+static int failed;              /* a frame could not be drawn */
+static struct timespec start;
 
+/* Gear angle in degrees from elapsed time, at 70 degrees per second. */
+static double current_angle(void)
+{
+	struct timespec now;
+	double angle;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	angle = 70.0 * ((double)(now.tv_sec - start.tv_sec)
+		+ (double)(now.tv_nsec - start.tv_nsec) / 1e9);
+	return angle - 360.0 * (long)(angle / 360.0);
+}
+
+static void frame_done(void);
+
+/*
+ * The next frame callback is requested before eglSwapBuffers() commits, so
+ * the compositor paces the animation and nothing busy-loops.
+ */
 static int draw(void)
 {
+	double angle = current_angle();
+
+	if (!window_request_frame(frame_done))
+		return 0;
 	if (gles == 1)
-		gles1_draw(window.width, window.height, 0.0);
+		gles1_draw(window.width, window.height, angle);
 	else
-		gles2_draw(window.width, window.height, 0.0);
+		gles2_draw(window.width, window.height, angle);
 	return egl_swap();
+}
+
+static void frame_done(void)
+{
+	if (!draw()) {
+		failed = 1;
+		window.running = 0;
+	}
 }
 
 int main(int argc, char **argv)
@@ -81,10 +116,14 @@ int main(int argc, char **argv)
 	gles = parse_arguments(argc, argv);
 	if (gles <= 0)
 		return gles < 0;
+	if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+		perror("gears: clock_gettime");
+		return 1;
+	}
 	ok = resource_init(argv[0]) && geometry_load() && window_open("gears")
 		&& egl_open(gles) && (gles == 1 ? gles1_init() : gles2_init()) && draw();
 	while (ok && window.running)
-		ok = window_dispatch();
+		ok = window_dispatch() && !failed;
 	gles1_fini();
 	gles2_fini();
 	egl_close();

@@ -24,6 +24,12 @@ int window_open(const char *title);
 /* Blocks until events arrive and handles them; 0 if the connection failed. */
 int window_dispatch(void);
 
+/*
+ * Asks for done() to be called from window_dispatch() when the compositor
+ * is ready for a new frame; at most one request may be pending.
+ */
+int window_request_frame(void (*done)(void));
+
 /* Releases whatever window_open() acquired, even after a partial failure. */
 void window_close(void);
 

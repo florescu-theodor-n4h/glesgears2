@@ -52,6 +52,7 @@ static void (*wl_proxy_destroy)(struct wl_proxy *proxy);
 static const struct wl_interface *wl_registry_interface;
 static const struct wl_interface *wl_compositor_interface;
 static const struct wl_interface *wl_surface_interface;
+static const struct wl_interface *wl_callback_interface;
 
 /* Request opcodes (index of the request in the protocol XML). */
 enum {
@@ -59,6 +60,7 @@ enum {
 	WL_REGISTRY_BIND = 0,
 	WL_COMPOSITOR_CREATE_SURFACE = 0,
 	WL_SURFACE_DESTROY = 0,
+	WL_SURFACE_FRAME = 3,
 	WL_SURFACE_COMMIT = 6,
 	XDG_WM_BASE_DESTROY = 0,
 	XDG_WM_BASE_GET_XDG_SURFACE = 2,
@@ -144,6 +146,8 @@ static struct wl_proxy *compositor;
 static struct wl_proxy *wm_base;
 static struct wl_proxy *xdg_surface;
 static struct wl_proxy *toplevel;
+static struct wl_proxy *frame;  /* pending wl_surface.frame callback */
+static void (*frame_done)(void);
 static int configured;          /* first xdg_surface.configure acknowledged */
 
 static void handle_ping(void *data, struct wl_proxy *proxy, uint32_t serial)
@@ -234,6 +238,7 @@ static int load_wayland(void)
 		{ "wl_registry_interface", &wl_registry_interface },
 		{ "wl_compositor_interface", &wl_compositor_interface },
 		{ "wl_surface_interface", &wl_surface_interface },
+		{ "wl_callback_interface", &wl_callback_interface },
 		{ NULL, NULL }
 	};
 
@@ -325,8 +330,38 @@ int window_dispatch(void)
 	return 1;
 }
 
+/* wl_callback.done is a destructor event: the proxy is destroyed here. */
+static void handle_frame_done(void *data, struct wl_proxy *proxy, uint32_t time)
+{
+	wl_proxy_destroy(proxy);
+	frame = NULL;
+	frame_done();
+}
+
+static const struct {
+	void (*done)(void *, struct wl_proxy *, uint32_t);
+} frame_listener = { handle_frame_done };
+
+/*
+ * The request only takes effect with the next wl_surface.commit, which
+ * eglSwapBuffers() performs.
+ */
+int window_request_frame(void (*done)(void))
+{
+	frame = REQUEST(window.surface, WL_SURFACE_FRAME, wl_callback_interface, 0, NULL);
+	if (!frame) {
+		fprintf(stderr, "gears: cannot request a frame callback\n");
+		return 0;
+	}
+	frame_done = done;
+	wl_proxy_add_listener(frame, (void (**)(void))&frame_listener, NULL);
+	return 1;
+}
+
 void window_close(void)
 {
+	if (frame)
+		wl_proxy_destroy(frame);
 	if (toplevel)
 		REQUEST(toplevel, XDG_TOPLEVEL_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (xdg_surface)
