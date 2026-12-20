@@ -11,9 +11,13 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /*
  * Wayland client ABI (libwayland-client.so.0), from wayland-util.h and
@@ -188,6 +192,7 @@ static int32_t (*eglGetError)(void);
 
 /* Everything acquired so far; cleanup() releases whatever is non-null. */
 static struct {
+	char *directory;        /* executable's directory, ending in '/' */
 	void *wayland_library;
 	void *wayland_egl_library;
 	void *egl_library;
@@ -237,6 +242,136 @@ static void *load_library(const char *file, const struct symbol *symbols)
 		memcpy(symbols->pointer, &address, sizeof address);
 	}
 	return handle;
+}
+
+/*
+ * Finds the directory holding the executable, so resources are found
+ * whatever the current directory is.  On Linux /proc/self/exe names the
+ * executable itself; elsewhere argv[0] is used when it contains a '/'
+ * (relative names stay valid because the process never changes directory).
+ * readlink() does not terminate the result and truncates silently, so the
+ * buffer grows until the link fits with room for the terminator.
+ */
+static char *executable_directory(const char *argv0)
+{
+	char *path = NULL;
+	size_t size = 256;
+
+	for (;;) {
+		char *bigger = realloc(path, size);
+		ssize_t length;
+
+		if (!bigger) {
+			free(path);
+			fprintf(stderr, "gears: out of memory\n");
+			return NULL;
+		}
+		path = bigger;
+		length = readlink("/proc/self/exe", path, size);
+		if (length < 0) {
+			free(path);
+			path = NULL;
+			break;
+		}
+		if ((size_t)length < size) {
+			path[length] = '\0';
+			break;
+		}
+		if (size > SIZE_MAX / 2) {
+			free(path);
+			path = NULL;
+			break;
+		}
+		size *= 2;
+	}
+
+	if (!path || !strchr(path, '/')) {
+		free(path);
+		if (!argv0 || !strchr(argv0, '/')) {
+			fprintf(stderr, "gears: cannot determine the executable's directory\n");
+			return NULL;
+		}
+		path = strdup(argv0);
+		if (!path) {
+			fprintf(stderr, "gears: out of memory\n");
+			return NULL;
+		}
+	}
+	strrchr(path, '/')[1] = '\0';
+	return path;
+}
+
+/*
+ * Reads a whole file from the executable's directory into a NUL-terminated
+ * buffer, retrying interrupted reads and continuing after short ones.
+ */
+static char *load_resource(const char *name)
+{
+	size_t directory_length = strlen(app.directory);
+	size_t name_length = strlen(name);
+	size_t used = 0, size = 4096;
+	char *path, *text = NULL;
+	int fd;
+
+	if (name_length >= SIZE_MAX - directory_length ||
+	    !(path = malloc(directory_length + name_length + 1))) {
+		fprintf(stderr, "gears: out of memory\n");
+		return NULL;
+	}
+	memcpy(path, app.directory, directory_length);
+	memcpy(path + directory_length, name, name_length + 1);
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		fprintf(stderr, "gears: cannot open %s: %s\n", path, strerror(errno));
+		free(path);
+		return NULL;
+	}
+	for (;;) {
+		ssize_t count;
+
+		if (!text || used == size - 1) {
+			char *bigger = NULL;
+
+			if (text)
+				size = size <= SIZE_MAX / 2 ? size * 2 : 0;
+			if (size)
+				bigger = realloc(text, size);
+			if (!bigger) {
+				fprintf(stderr, "gears: out of memory reading %s\n", path);
+				break;
+			}
+			text = bigger;
+		}
+		count = read(fd, text + used, size - 1 - used);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0) {
+			fprintf(stderr, "gears: cannot read %s: %s\n", path, strerror(errno));
+			break;
+		}
+		if (count == 0) {
+			text[used] = '\0';
+			close(fd);
+			free(path);
+			return text;
+		}
+		used += (size_t)count;
+	}
+	close(fd);
+	free(path);
+	free(text);
+	return NULL;
+}
+
+static int load_geometry(void)
+{
+	char *text = load_resource("gear.vert");
+
+	if (!text)
+		return 0;
+	free(text);
+	return 1;
 }
 
 static int load_wayland(void)
@@ -557,6 +692,7 @@ static void cleanup(void)
 		dlclose(app.wayland_egl_library);
 	if (app.wayland_library)
 		dlclose(app.wayland_library);
+	free(app.directory);
 }
 
 static const char usage[] =
@@ -611,7 +747,8 @@ int main(int argc, char **argv)
 
 	if (gles <= 0)
 		return gles < 0;
-	ok = load_wayland() && load_egl() && connect_wayland() && create_window()
+	app.directory = executable_directory(argv[0]);
+	ok = app.directory && load_geometry() && load_wayland() && load_egl() && connect_wayland() && create_window()
 		&& create_egl(gles) && redraw();
 	while (ok && app.running)
 		ok = dispatch();
