@@ -14,6 +14,7 @@
 
 #include "egl.h"
 #include "gear.h"
+#include "render.h"
 #include "resource.h"
 #include "wayland.h"
 
@@ -62,17 +63,27 @@ static int parse_arguments(int argc, char **argv)
 	return gles;
 }
 
+static int gles;
+
+static int draw(void)
+{
+	if (gles == 1)
+		gles1_draw(window.width, window.height, 0.0);
+	return egl_swap();
+}
+
 int main(int argc, char **argv)
 {
-	int gles = parse_arguments(argc, argv);
 	int ok;
 
+	gles = parse_arguments(argc, argv);
 	if (gles <= 0)
 		return gles < 0;
 	ok = resource_init(argv[0]) && geometry_load() && window_open("gears")
-		&& egl_open(gles) && egl_swap();
+		&& egl_open(gles) && (gles != 1 || gles1_init()) && draw();
 	while (ok && window.running)
 		ok = window_dispatch();
+	gles1_fini();
 	egl_close();
 	window_close();
 	geometry_free();
