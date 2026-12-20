@@ -135,9 +135,62 @@ static const struct wl_interface xdg_toplevel_interface = {
 	"xdg_toplevel", 1, 3, xdg_toplevel_requests, 2, xdg_toplevel_events
 };
 
+/*
+ * Wayland EGL window ABI (libwayland-egl.so.1, wayland-egl-core.h): wraps a
+ * wl_surface as the native window handed to EGL.
+ */
+struct wl_egl_window;
+
+static struct wl_egl_window *(*wl_egl_window_create)(struct wl_proxy *surface,
+	int width, int height);
+static void (*wl_egl_window_destroy)(struct wl_egl_window *window);
+
+/*
+ * EGL 1.5 ABI (libEGL.so.1, egl.h, eglplatform.h, khrplatform.h).  EGLDisplay,
+ * EGLConfig, EGLContext and EGLSurface are opaque pointers (void * here, with
+ * EGL_NO_* being NULL); EGLint is int32_t; EGLBoolean and EGLenum are
+ * unsigned int; EGLAttrib is intptr_t.  The platform variants of display and
+ * surface creation are used because their native types are plain pointers.
+ */
+enum {
+	EGL_BLUE_SIZE = 0x3022,
+	EGL_GREEN_SIZE = 0x3023,
+	EGL_RED_SIZE = 0x3024,
+	EGL_DEPTH_SIZE = 0x3025,
+	EGL_SURFACE_TYPE = 0x3033,
+	EGL_NONE = 0x3038,
+	EGL_RENDERABLE_TYPE = 0x3040,
+	EGL_CONTEXT_CLIENT_VERSION = 0x3098,
+	EGL_OPENGL_ES_API = 0x30A0,
+	EGL_PLATFORM_WAYLAND_KHR = 0x31D8,
+	EGL_WINDOW_BIT = 0x0004,
+	EGL_OPENGL_ES_BIT = 0x0001,     /* EGL_RENDERABLE_TYPE: GLES 1.x */
+	EGL_OPENGL_ES2_BIT = 0x0004     /* EGL_RENDERABLE_TYPE: GLES 2.0 */
+};
+
+static void *(*eglGetPlatformDisplay)(unsigned int platform, void *native_display,
+	const intptr_t *attributes);
+static unsigned int (*eglInitialize)(void *display, int32_t *major, int32_t *minor);
+static unsigned int (*eglBindAPI)(unsigned int api);
+static unsigned int (*eglChooseConfig)(void *display, const int32_t *attributes,
+	void **configs, int32_t size, int32_t *count);
+static void *(*eglCreateContext)(void *display, void *config, void *share,
+	const int32_t *attributes);
+static void *(*eglCreatePlatformWindowSurface)(void *display, void *config,
+	void *native_window, const intptr_t *attributes);
+static unsigned int (*eglMakeCurrent)(void *display, void *draw, void *read,
+	void *context);
+static unsigned int (*eglSwapBuffers)(void *display, void *surface);
+static unsigned int (*eglDestroySurface)(void *display, void *surface);
+static unsigned int (*eglDestroyContext)(void *display, void *context);
+static unsigned int (*eglTerminate)(void *display);
+static int32_t (*eglGetError)(void);
+
 /* Everything acquired so far; cleanup() releases whatever is non-null. */
 static struct {
 	void *wayland_library;
+	void *wayland_egl_library;
+	void *egl_library;
 	struct wl_display *display;
 	struct wl_proxy *registry;
 	struct wl_proxy *compositor;
@@ -145,6 +198,10 @@ static struct {
 	struct wl_proxy *surface;
 	struct wl_proxy *xdg_surface;
 	struct wl_proxy *toplevel;
+	struct wl_egl_window *native_window;
+	void *egl_display;
+	void *egl_context;
+	void *egl_surface;
 	int width, height;      /* current surface size */
 	int configured;         /* first xdg_surface.configure acknowledged */
 	int running;
@@ -365,8 +422,119 @@ static int create_window(void)
 	return app.running;
 }
 
+static int load_egl(void)
+{
+	const struct symbol window_symbols[] = {
+		{ "wl_egl_window_create", &wl_egl_window_create },
+		{ "wl_egl_window_destroy", &wl_egl_window_destroy },
+		{ NULL, NULL }
+	};
+	const struct symbol egl_symbols[] = {
+		{ "eglGetPlatformDisplay", &eglGetPlatformDisplay },
+		{ "eglInitialize", &eglInitialize },
+		{ "eglBindAPI", &eglBindAPI },
+		{ "eglChooseConfig", &eglChooseConfig },
+		{ "eglCreateContext", &eglCreateContext },
+		{ "eglCreatePlatformWindowSurface", &eglCreatePlatformWindowSurface },
+		{ "eglMakeCurrent", &eglMakeCurrent },
+		{ "eglSwapBuffers", &eglSwapBuffers },
+		{ "eglDestroySurface", &eglDestroySurface },
+		{ "eglDestroyContext", &eglDestroyContext },
+		{ "eglTerminate", &eglTerminate },
+		{ "eglGetError", &eglGetError },
+		{ NULL, NULL }
+	};
+
+	app.wayland_egl_library = load_library("libwayland-egl.so.1", window_symbols);
+	if (!app.wayland_egl_library)
+		return 0;
+	app.egl_library = load_library("libEGL.so.1", egl_symbols);
+	return app.egl_library != NULL;
+}
+
+static int egl_failed(const char *call)
+{
+	fprintf(stderr, "gears: %s failed (EGL error 0x%04x)\n", call,
+		(unsigned int)eglGetError());
+	return 0;
+}
+
+/*
+ * The GLES API is bound and a config with the matching renderable type is
+ * chosen before the context is created; a missing GLES version is an error,
+ * never a reason to fall back to the other one.
+ */
+static int create_egl(int gles)
+{
+	const int32_t config_attributes[] = {
+		EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+		EGL_RENDERABLE_TYPE, gles == 1 ? EGL_OPENGL_ES_BIT : EGL_OPENGL_ES2_BIT,
+		EGL_RED_SIZE, 1,
+		EGL_GREEN_SIZE, 1,
+		EGL_BLUE_SIZE, 1,
+		EGL_DEPTH_SIZE, 1,
+		EGL_NONE
+	};
+	const int32_t context_attributes[] = {
+		EGL_CONTEXT_CLIENT_VERSION, gles,
+		EGL_NONE
+	};
+	void *config;
+	int32_t count;
+
+	app.egl_display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, app.display, NULL);
+	if (!app.egl_display)
+		return egl_failed("eglGetPlatformDisplay");
+	if (!eglInitialize(app.egl_display, NULL, NULL))
+		return egl_failed("eglInitialize");
+	if (!eglBindAPI(EGL_OPENGL_ES_API))
+		return egl_failed("eglBindAPI");
+	if (!eglChooseConfig(app.egl_display, config_attributes, &config, 1, &count))
+		return egl_failed("eglChooseConfig");
+	if (count < 1) {
+		fprintf(stderr, "gears: no EGL config supports OpenGL ES %d windows\n", gles);
+		return 0;
+	}
+	app.egl_context = eglCreateContext(app.egl_display, config, NULL, context_attributes);
+	if (!app.egl_context) {
+		fprintf(stderr, "gears: OpenGL ES %d is not available\n", gles);
+		return egl_failed("eglCreateContext");
+	}
+
+	app.native_window = wl_egl_window_create(app.surface, app.width, app.height);
+	if (!app.native_window) {
+		fprintf(stderr, "gears: cannot create the Wayland EGL window\n");
+		return 0;
+	}
+	app.egl_surface = eglCreatePlatformWindowSurface(app.egl_display, config,
+		app.native_window, NULL);
+	if (!app.egl_surface)
+		return egl_failed("eglCreatePlatformWindowSurface");
+	if (!eglMakeCurrent(app.egl_display, app.egl_surface, app.egl_surface, app.egl_context))
+		return egl_failed("eglMakeCurrent");
+	return 1;
+}
+
+/* eglSwapBuffers() attaches the new buffer, damages and commits the surface. */
+static int redraw(void)
+{
+	if (!eglSwapBuffers(app.egl_display, app.egl_surface))
+		return egl_failed("eglSwapBuffers");
+	return 1;
+}
+
 static void cleanup(void)
 {
+	if (app.egl_display) {
+		eglMakeCurrent(app.egl_display, NULL, NULL, NULL);
+		if (app.egl_surface)
+			eglDestroySurface(app.egl_display, app.egl_surface);
+		if (app.egl_context)
+			eglDestroyContext(app.egl_display, app.egl_context);
+		eglTerminate(app.egl_display);
+	}
+	if (app.native_window)
+		wl_egl_window_destroy(app.native_window);
 	if (app.toplevel)
 		REQUEST(app.toplevel, XDG_TOPLEVEL_DESTROY, NULL, WL_MARSHAL_FLAG_DESTROY);
 	if (app.xdg_surface)
@@ -383,6 +551,10 @@ static void cleanup(void)
 		wl_display_roundtrip(app.display);  /* deliver the destructors */
 		wl_display_disconnect(app.display);
 	}
+	if (app.egl_library)
+		dlclose(app.egl_library);
+	if (app.wayland_egl_library)
+		dlclose(app.wayland_egl_library);
 	if (app.wayland_library)
 		dlclose(app.wayland_library);
 }
@@ -439,7 +611,8 @@ int main(int argc, char **argv)
 
 	if (gles <= 0)
 		return gles < 0;
-	ok = load_wayland() && connect_wayland() && create_window();
+	ok = load_wayland() && load_egl() && connect_wayland() && create_window()
+		&& create_egl(gles) && redraw();
 	while (ok && app.running)
 		ok = dispatch();
 	cleanup();
