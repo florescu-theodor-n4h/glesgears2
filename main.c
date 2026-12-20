@@ -10,10 +10,10 @@
  * Target: ISO C99 plus POSIX.1-2008 (dlopen, readlink, clock_gettime).
  */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "egl.h"
+#include "gear.h"
 #include "resource.h"
 #include "wayland.h"
 
@@ -62,16 +62,6 @@ static int parse_arguments(int argc, char **argv)
 	return gles;
 }
 
-static int load_geometry(void)
-{
-	char *text = resource_load("gear.vert");
-
-	if (!text)
-		return 0;
-	free(text);
-	return 1;
-}
-
 int main(int argc, char **argv)
 {
 	int gles = parse_arguments(argc, argv);
@@ -79,12 +69,13 @@ int main(int argc, char **argv)
 
 	if (gles <= 0)
 		return gles < 0;
-	ok = resource_init(argv[0]) && load_geometry() && window_open("gears")
+	ok = resource_init(argv[0]) && geometry_load() && window_open("gears")
 		&& egl_open(gles) && egl_swap();
 	while (ok && window.running)
 		ok = window_dispatch();
 	egl_close();
 	window_close();
+	geometry_free();
 	resource_fini();
 	return !ok;
 }
